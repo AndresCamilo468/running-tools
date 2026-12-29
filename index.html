@@ -142,20 +142,25 @@
   .ctl input:focus, .ctl select:focus { outline: 2px solid var(--track); outline-offset: 1px; border-color: var(--track); }
 
   /* Mapa de objetivos */
-  .goalmap { position: relative; width: 100%; touch-action: pan-y; }
-  .goalmap svg { display: block; width: 100%; overflow: visible; font-family: var(--body); }
-  .goalmap text { fill: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-  .goalmap .rowname { fill: var(--ink); font-weight: 600; font-size: 13px; }
-  .goalmap .tgt { fill: var(--ink); font-weight: 600; }
-  .tip {
-    position: absolute; top: 0; z-index: 4; pointer-events: none;
-    background: var(--ink); color: var(--bg); border-radius: 10px; padding: 8px 10px;
-    font-size: .82rem; line-height: 1.35; white-space: nowrap; font-variant-numeric: tabular-nums;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, .2);
+  .racetabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
+  .racetabs button {
+    font: 600 .95rem var(--body); border: 0; background: transparent; color: var(--muted);
+    border-radius: 9px; min-height: 40px; padding: 6px 4px; cursor: pointer;
   }
-  .tip b { font-family: var(--display); font-size: 1.1rem; display: block; }
-  .tip span { display: flex; justify-content: space-between; gap: 14px; }
-  .tip span i { font-style: normal; opacity: .7; }
+  .racetabs button[aria-pressed="true"] { background: var(--track); color: var(--on-track); }
+  .goal-status { font-size: .92rem; margin: 12px 0 0; font-variant-numeric: tabular-nums; }
+  .goals { display: grid; grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr)); gap: 8px; margin-top: 10px; }
+  .goal {
+    font: inherit; color: inherit; text-align: center; cursor: pointer; padding: 8px 4px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px; font-variant-numeric: tabular-nums;
+  }
+  .goal b { display: block; font-family: var(--display); font-weight: 600; font-size: 1.35rem; line-height: 1.15; }
+  .goal span { display: block; font-size: .8rem; color: var(--muted); }
+  .goal:hover { border-color: var(--track); }
+  .goal.ok { background: var(--track-soft); border-color: transparent; }
+  .goal.next { border: 2px solid var(--accent); padding: 7px 3px; }
+  .goal[aria-pressed="true"] { background: var(--track); border-color: var(--track); color: var(--on-track); }
+  .goal[aria-pressed="true"] span { color: inherit; }
 
   .table-wrap {
     background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
@@ -389,12 +394,12 @@
       <div class="card-head">
         <div>
           <h2 id="g-title"><svg aria-hidden="true"><use href="#i-flag"/></svg>Mapa de objetivos</h2>
-          <p class="card-sub">Qué pace necesitas para bajar de cada marca clásica. Toca el gráfico para buscar ese pace.</p>
+          <p class="card-sub">Elige una carrera y toca una marca para buscar en la tabla el pace que necesitas.</p>
         </div>
       </div>
-      <div class="goalmap" id="g-map">
-        <div class="tip" id="g-tip" hidden></div>
-      </div>
+      <div class="racetabs" id="g-tabs" role="group" aria-label="Carrera"></div>
+      <p class="goal-status" id="g-status" aria-live="polite" hidden></p>
+      <div class="goals" id="g-goals"></div>
     </section>
 
     <div class="table-wrap" id="t-wrap" tabindex="0" aria-label="Tabla de paces, desplazable">
@@ -542,13 +547,6 @@
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
   };
-  const SVGNS = 'http://www.w3.org/2000/svg';
-  const el = (tag, attrs, text) => {
-    const n = document.createElementNS(SVGNS, tag);
-    for (const k in attrs) n.setAttribute(k, attrs[k]);
-    if (text != null) n.textContent = text;
-    return n;
-  };
   const riegel = (t1, d1, d2) => t1 * Math.pow(d2 / d1, 1.06);
 
   /* ================= Navegación ================= */
@@ -559,13 +557,13 @@
     document.querySelectorAll('.tabs a').forEach(a => {
       if (a.dataset.view === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
-    if (v === 'tabla') { goalMap.redraw(); table.scrollToHighlight(); }
+    if (v === 'tabla') table.scrollToHighlight();
   }
   window.addEventListener('hashchange', route);
 
   /* ================= Mapa de objetivos ================= */
   const goalMap = (() => {
-    const host = $('g-map'), tip = $('g-tip');
+    const tabs = $('g-tabs'), list = $('g-goals'), status = $('g-status');
     // Marcas clásicas, en minutos
     const GOALS = [
       { name: '5K', d: 5000, mins: [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 30, 32, 35, 40, 45] },
@@ -574,96 +572,49 @@
       { name: 'Maratón', d: 42195, mins: [135, 150, 165, 180, 195, 210, 225, 240, 255, 270, 285, 300, 330, 360] }
     ];
     const label = min => min >= 60 ? `${Math.floor(min / 60)}h${pad(min % 60)}` : `${min}′`;
-    let s = null, onPick = () => {}, svg = null, cross = null, geo = null;
+    let s = null, onPick = () => {};
+    const saved = GOALS.findIndex(g => g.name === store.get('rt-goal-race'));
+    let race = Math.max(0, saved);
 
-    function draw(state) { s = state; redraw(); }
+    tabs.innerHTML = GOALS.map((g, i) => `<button type="button" data-race="${i}">${g.name}</button>`).join('');
 
-    function redraw() {
-      if (!s) return;
-      const W = host.clientWidth;
-      if (!W) return; // vista oculta
-      const L = W < 420 ? 62 : 76, R = 14, T = 26, rowH = 46, axisH = 24;
-      const H = T + GOALS.length * rowH + axisH;
-      const { from, to, unit, target } = s;
-      const span = Math.max(1, to - from);
-      const x = p => L + (p - from) / span * (W - L - R);
-      geo = { L, R, W, T, H, axisH, from, to, span };
+    function draw(state) {
+      if (state) s = state;
+      const { unit, target } = s;
+      const goal = GOALS[race];
+      const time = target == null ? null : target * goal.d / M[unit];
+      // La siguiente marca a batir es la más lenta que todavía no alcanzas
+      const next = time == null ? null : [...goal.mins].reverse().find(m => time > m * 60);
 
-      if (svg) svg.remove();
-      svg = el('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img',
-        'aria-label': `Mapa de objetivos entre ${clock(from)} y ${clock(to)} por ${unit}` });
-
-      // Rejilla vertical y eje
-      const tickStep = [15, 30, 60, 120].find(t => (W - L - R) / (span / t) >= 46) || 120;
-      const g = el('g');
-      for (let p = Math.ceil(from / tickStep) * tickStep; p <= to; p += tickStep) {
-        g.append(el('line', { x1: x(p), x2: x(p), y1: T - 6, y2: H - axisH, stroke: 'var(--grid)', 'stroke-width': 1 }));
-        g.append(el('text', { x: x(p), y: H - 6, 'text-anchor': 'middle' }, clock(p)));
-      }
-      svg.append(g);
-
-      // Filas
-      GOALS.forEach((goal, i) => {
-        const y = T + i * rowH + rowH / 2 + 8;
-        svg.append(el('text', { x: 0, y: y + 4, class: 'rowname' }, goal.name));
-        svg.append(el('line', { x1: L, x2: W - R, y1: y, y2: y, stroke: 'var(--line)', 'stroke-width': 1 }));
-        let lastX = -Infinity;
-        const marks = goal.mins.map(m => ({ m, p: m * 60 / goal.d * M[unit] }))
-          .filter(o => o.p >= from - 0.01 && o.p <= to + 0.01);
-        marks.forEach(o => {
-          const px = x(o.p);
-          const c = el('circle', { cx: px, cy: y, r: 4.5, fill: 'var(--track)', stroke: 'var(--surface)', 'stroke-width': 2 });
-          c.append(el('title', {}, `${goal.name} en ${label(o.m)}: ${clock(o.p)} /${unit}`));
-          svg.append(c);
-          if (px - lastX >= 32) {
-            svg.append(el('text', { x: px, y: y - 10, 'text-anchor': 'middle' }, label(o.m)));
-            lastX = px;
-          }
-        });
-      });
-
-      // Pace buscado
-      if (target != null && target >= from && target <= to) {
-        const tx = x(target);
-        svg.append(el('line', { x1: tx, x2: tx, y1: T - 4, y2: H - axisH, stroke: 'var(--accent)', 'stroke-width': 2, 'stroke-linecap': 'round' }));
-        const anchor = tx < L + 50 ? 'start' : tx > W - R - 50 ? 'end' : 'middle';
-        svg.append(el('text', { x: tx, y: 12, 'text-anchor': anchor, class: 'tgt' }, `Tu pace ${clock(target)}`));
-      }
-
-      cross = el('line', { y1: T - 4, y2: H - axisH, stroke: 'var(--ink)', 'stroke-width': 1, 'stroke-opacity': .5, visibility: 'hidden' });
-      svg.append(cross);
-      host.prepend(svg);
+      tabs.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', i === race));
+      status.hidden = time == null;
+      if (time != null) status.textContent = `A ${clock(target)} /${unit} haces ${goal.name} en ${clock(time)}. Sombreadas: las marcas que ya cumples.`;
+      list.innerHTML = goal.mins.map(m => {
+        // Redondeo hacia abajo para que el pace mostrado no se pase de la marca
+        const pace = Math.floor(m * 60 / goal.d * M[unit]);
+        const cls = ['goal', time != null && time <= m * 60 ? 'ok' : '', m === next ? 'next' : ''].filter(Boolean).join(' ');
+        return `<button type="button" class="${cls}" data-pace="${pace}" aria-pressed="${target != null && Math.round(target) === pace}">` +
+          `<b>${label(m)}</b><span>${clock(pace)} /${unit}</span></button>`;
+      }).join('');
     }
 
-    function paceAt(clientX) {
-      const r = host.getBoundingClientRect();
-      const px = Math.min(Math.max(clientX - r.left, geo.L), geo.W - geo.R);
-      return { px, p: geo.from + (px - geo.L) / (geo.W - geo.L - geo.R) * geo.span };
-    }
-
-    host.addEventListener('pointermove', e => {
-      if (!geo || !s) return;
-      const { px, p } = paceAt(e.clientX);
-      const pr = Math.round(p);
-      cross.setAttribute('x1', px); cross.setAttribute('x2', px); cross.setAttribute('visibility', 'visible');
-      tip.innerHTML = `<b>${clock(pr)} /${s.unit}</b>` + GOALS.map(gl =>
-        `<span><i>${gl.name}</i>${clock(gl.d * pr / M[s.unit])}</span>`).join('');
-      tip.hidden = false;
-      const w = tip.offsetWidth;
-      tip.style.left = (px + 14 + w <= geo.W ? px + 14 : Math.max(0, px - 14 - w)) + 'px';
-      tip.style.top = geo.T + 'px';
+    tabs.addEventListener('click', e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      race = Number(b.dataset.race);
+      store.set('rt-goal-race', GOALS[race].name);
+      draw();
     });
-    host.addEventListener('pointerleave', () => { tip.hidden = true; if (cross) cross.setAttribute('visibility', 'hidden'); });
-    host.addEventListener('click', e => {
-      if (!geo || !s) return;
-      const { p } = paceAt(e.clientX);
-      onPick(Math.round(p));
-      tip.hidden = true;
+    list.addEventListener('click', e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const pace = b.dataset.pace;
+      onPick(Number(pace));
+      // La lista se vuelve a pintar: conserva el foco
+      list.querySelector(`[data-pace="${pace}"]`)?.focus({ preventScroll: true });
     });
-    if ('ResizeObserver' in window) new ResizeObserver(() => redraw()).observe(host);
-    else window.addEventListener('resize', redraw);
 
-    return { draw, redraw, set onPick(fn) { onPick = fn; } };
+    return { draw, set onPick(fn) { onPick = fn; } };
   })();
 
   /* ================= Tabla de paces ================= */
@@ -733,7 +684,7 @@
       me.hidden = target == null;
       if (target != null) me.textContent = `Tu pace ${clock(target)} /${tunit}`;
 
-      goalMap.draw({ from, to, step, unit: tunit, target });
+      goalMap.draw({ unit: tunit, target });
     }
 
     function scrollToHighlight() {
